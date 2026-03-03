@@ -1,0 +1,264 @@
+# PROFINT — OSINT Individual Profiling Platform
+
+An open-source intelligence (OSINT) tool for deep-dive individual profiling. Collects publicly available data across multiple platforms, correlates identities using LLM analysis, and presents a unified profile with interactive network visualizations.
+
+## User Review Required
+
+> [!IMPORTANT]
+> **Legal & Ethical Scope** — This tool only collects **publicly available** information. We will NOT bypass authentication, private profiles, or paywalls. A disclaimer will be shown to users.
+
+> [!WARNING]
+> **Platform ToS** — Scraping LinkedIn/Facebook/Instagram may violate their Terms of Service. The connectors will use respectful rate limits, but the user assumes responsibility for compliance with applicable laws and platform policies.
+
+---
+
+## Architecture Overview
+
+```mermaid
+graph TB
+    subgraph Frontend["Frontend (React + Vite)"]
+        InputForm["Target Input Form<br/>name, email, phone, workplace, keywords"]
+        ProfileView["Profile Results Page<br/>narrative, contact, skills"]
+        NetworkGraph["Network Graph<br/>D3.js force-directed"]
+        Gallery["Image Gallery + Manual Upload"]
+        Attribution["Platform Attribution Chart"]
+    end
+
+    subgraph Backend["Backend (FastAPI)"]
+        API["API Layer<br/>api.py"]
+        Orchestrator["Pipeline Orchestrator<br/>pipeline.py"]
+        
+        subgraph Collectors["Data Collectors"]
+            Google["Google Search<br/>SerpAPI / scraping"]
+            GitHub["GitHub API<br/>(free, no key needed)"]
+            LinkedIn["LinkedIn<br/>public profile scraping"]
+            Username["Username Enum<br/>check across 100+ sites"]
+            ImageScraper["Image & Doc Scraper"]
+        end
+        
+        subgraph LLM["LLM Processing (Gemini)"]
+            Correlator["Identity Correlator<br/>cross-reference profiles"]
+            Narrator["Narrative Generator<br/>personal + professional profile"]
+            Disambiguator["Disambiguation<br/>same-name filtering"]
+        end
+    end
+
+    InputForm --> API --> Orchestrator
+    Orchestrator --> Collectors --> LLM
+    LLM --> API --> ProfileView
+    LLM --> NetworkGraph
+    LLM --> Attribution
+```
+
+---
+
+## Proposed Changes
+
+### Backend
+
+---
+
+#### [NEW] [api.py](file:///c:/Users/user/Documents/GitHub/PROFINT/backend/api.py)
+FastAPI application with endpoints:
+- `POST /api/search` — Start a new profile search (accepts target info, returns `job_id`)
+- `GET /api/search/{job_id}/status` — SSE stream for real-time progress
+- `GET /api/search/{job_id}/results` — Get completed profile
+- `POST /api/search/{job_id}/upload` — Upload additional images/documents
+- `GET /api/search/{job_id}/network` — Get network graph data (nodes + edges)
+- `GET /api/searches` — List past searches
+
+---
+
+#### [NEW] [pipeline.py](file:///c:/Users/user/Documents/GitHub/PROFINT/backend/pipeline.py)
+Orchestrator that runs the full pipeline:
+1. **Enumerate** — Use seed data (name, email, etc.) to discover accounts across platforms
+2. **Collect** — Scrape public profile data from discovered accounts
+3. **Correlate** — Use Gemini to cross-reference and confirm matching identities
+4. **Analyze** — Generate narrative, extract contacts, build network graph
+5. **Save** — Persist results to JSON
+
+---
+
+#### [NEW] [base_collector.py](file:///c:/Users/user/Documents/GitHub/PROFINT/backend/collectors/base_collector.py)
+Abstract base class for all data collectors:
+```python
+class CollectorResult:
+    platform: str           # "github", "linkedin", etc.
+    profile_url: str
+    display_name: str
+    bio: str
+    data: dict              # platform-specific raw data
+    images: list[str]       # URLs of found images
+    documents: list[str]    # URLs of found documents
+    confidence: float       # 0.0–1.0 match confidence
+    connections: list[dict] # related people/entities
+
+class BaseCollector(ABC):
+    async def search(self, target: TargetInput) -> list[CollectorResult]
+    async def scrape_profile(self, profile_url: str) -> CollectorResult
+```
+
+---
+
+#### [NEW] [google_collector.py](file:///c:/Users/user/Documents/GitHub/PROFINT/backend/collectors/google_collector.py)
+Search Google for the target using structured queries:
+- `"John Smith" site:linkedin.com`
+- `"john.smith@company.com"`
+- `"John Smith" "Company Name" filetype:pdf`
+- Scrapes search result snippets and linked pages
+
+---
+
+#### [NEW] [github_collector.py](file:///c:/Users/user/Documents/GitHub/PROFINT/backend/collectors/github_collector.py)
+Uses the free GitHub REST API (no API key needed for basic lookups):
+- Search users by name/email
+- Extract repos, contributions, bio, email, skills (from repo languages)
+- Extract README profiles, commit emails
+
+---
+
+#### [NEW] [linkedin_collector.py](file:///c:/Users/user/Documents/GitHub/PROFINT/backend/collectors/linkedin_collector.py)
+Scrape publicly accessible LinkedIn profiles:
+- Job history, education, skills, certifications
+- Connections and mutual connections (public view only)
+- Profile photo
+
+---
+
+#### [NEW] [username_enumerator.py](file:///c:/Users/user/Documents/GitHub/PROFINT/backend/collectors/username_enumerator.py)
+Check if a username exists across 50+ platforms (inspired by Sherlock/Maigret):
+- Facebook, Instagram, Twitter, TikTok, Reddit, Medium, etc.
+- Returns list of confirmed profile URLs with platform icons
+
+---
+
+#### [NEW] [image_scraper.py](file:///c:/Users/user/Documents/GitHub/PROFINT/backend/collectors/image_scraper.py)
+Download and store images/documents found during collection:
+- Profile photos from each platform
+- Google Image results for the person's name
+- PDF/document downloads matching keywords (resumes, letters)
+- Saved to `backend/data/{job_id}/images/` and `backend/data/{job_id}/documents/`
+
+---
+
+#### [NEW] [correlator.py](file:///c:/Users/user/Documents/GitHub/PROFINT/backend/analysis/correlator.py)
+Gemini-powered identity correlation engine:
+- Takes all `CollectorResult` items and determines which belong to the same person
+- Uses name similarity, profile photo comparison, overlapping employers/schools, email patterns
+- Outputs a confidence score per profile and a combined identity record
+- Generates the **network graph data** (nodes = people/orgs/platforms, edges = relationships)
+
+---
+
+#### [NEW] [narrator.py](file:///c:/Users/user/Documents/GitHub/PROFINT/backend/analysis/narrator.py)
+Gemini-powered narrative builder:
+- Produces a structured profile JSON:
+  ```json
+  {
+    "personal": { "full_name", "age_range", "location", "interests", "lifestyle" },
+    "professional": { "current_role", "company", "skills", "experience_years", "career_trajectory" },
+    "contact": { "emails": [], "phones": [], "addresses": [], "websites": [] },
+    "digital_footprint": { "platforms": [...], "activity_level", "online_since" },
+    "platform_attribution": { "linkedin": 45, "github": 30, "google": 15, "instagram": 10 },
+    "narrative": "John Smith is a senior cybersecurity engineer based in Singapore...",
+    "confidence_score": 0.87
+  }
+  ```
+
+---
+
+### Frontend
+
+---
+
+#### [NEW] [App.jsx](file:///c:/Users/user/Documents/GitHub/PROFINT/frontend/src/App.jsx)
+Main application with tab-based navigation:
+- **Search** — Target input form
+- **Profile** — Results narrative view
+- **Network** — Interactive graph
+- **Gallery** — Images and documents
+- **Raw Data** — Platform-by-platform breakdown
+
+---
+
+#### [NEW] [components/TargetForm.jsx](file:///c:/Users/user/Documents/GitHub/PROFINT/frontend/src/components/TargetForm.jsx)
+Input form with fields:
+- Full name, known aliases
+- Email address(es)
+- Phone number(s)
+- Workplace / company name
+- School / university
+- Known usernames / social handles
+- Location (city/country)
+- Free-text keywords
+- Photo upload (for visual matching later)
+
+---
+
+#### [NEW] [components/NetworkGraph.jsx](file:///c:/Users/user/Documents/GitHub/PROFINT/frontend/src/components/NetworkGraph.jsx)
+Interactive force-directed graph using **D3.js**:
+
+**Node types** (shown as colored icons):
+| Node | Color | Icon | Description |
+|------|-------|------|-------------|
+| Target Person | Gold | 👤 | The subject being investigated |
+| Platform Account | Blue | 🔗 | Confirmed social media account |
+| Organization | Green | 🏢 | Employer, school, or org |
+| Related Person | Gray | 👥 | Colleagues, friends, connections |
+| Skill/Interest | Purple | ⚡ | Extracted skills or interests |
+
+**Edge types** (shown as labeled lines):
+- "works at", "studied at", "connected to", "friends with", "colleague of"
+- Edge thickness = confidence level of the relationship
+
+**Interactions**:
+- Click a node → sidebar shows details + source platform
+- Hover → highlight connected nodes
+- Zoom/pan for large networks
+- Toggle node types on/off with a legend filter
+- **Confirm/reject links** — User can click an edge to confirm or dismiss a connection (identity confirmation workflow)
+
+---
+
+#### [NEW] [components/ImageGallery.jsx](file:///c:/Users/user/Documents/GitHub/PROFINT/frontend/src/components/ImageGallery.jsx)
+- Grid view of all scraped images (profile photos, found images)
+- Each image tagged with its source platform
+- Upload button for manually adding images
+- Lightbox for full-size viewing
+
+---
+
+#### [NEW] [components/AttributionChart.jsx](file:///c:/Users/user/Documents/GitHub/PROFINT/frontend/src/components/AttributionChart.jsx)
+- Donut/pie chart showing what % of profile data came from each platform
+- E.g., LinkedIn 45%, GitHub 30%, Google 15%, Instagram 10%
+- Click a slice → drills down to show exactly which fields came from that platform
+
+---
+
+## Tech Stack
+
+| Layer | Technology | Reason |
+|-------|-----------|--------|
+| Backend | Python + FastAPI | Async, matches SOCMINT pattern |
+| Scraping | httpx + BeautifulSoup | Async HTTP + HTML parsing |
+| LLM | Google Gemini (gemini-2.5-flash) | JSON mode, long context |
+| Frontend | React + Vite | Fast dev, matches SOCMINT |
+| Graph viz | D3.js (force simulation) | Most flexible for custom network graphs |
+| Charts | Chart.js or recharts | Lightweight pie/donut charts |
+| Styling | Vanilla CSS (dark mode) | Premium aesthetic |
+
+---
+
+## Verification Plan
+
+### Automated Tests
+- Run `python -m pytest tests/` for unit tests on collectors and correlator
+- Start backend with `python api.py` and verify `/api/health`
+- Start frontend with `npm run dev` and verify the UI loads
+
+### Manual Verification
+- Perform a search for a well-known public figure (e.g., a tech CEO)
+- Verify that the network graph renders correctly with clickable nodes
+- Verify that platform attribution percentages sum to 100%
+- Test the manual image upload workflow
+- Confirm the narrative reads coherently
